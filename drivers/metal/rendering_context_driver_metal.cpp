@@ -55,6 +55,24 @@ RenderingContextDriverMetal::RenderingContextDriverMetal() {
 }
 
 RenderingContextDriverMetal::~RenderingContextDriverMetal() {
+	for (MTL::Device *owned_device : metal_devices) {
+		if (owned_device != nullptr) {
+			owned_device->release();
+		}
+	}
+}
+
+static void _fill_metal_device_info(MTL::Device *p_metal_device, RenderingContextDriver::Device &r_device) {
+	r_device.type = p_metal_device->isLowPower() ? RenderingContextDriver::DEVICE_TYPE_INTEGRATED_GPU : RenderingContextDriver::DEVICE_TYPE_DISCRETE_GPU;
+	if (p_metal_device->supportsFamily(MTL::GPUFamilyApple1)) {
+		r_device.vendor = RenderingContextDriver::Vendor::VENDOR_APPLE;
+		MetalDeviceProperties props(p_metal_device);
+		int version = (int)props.features.highestFamily - (int)MTL::GPUFamilyApple1 + 1;
+		r_device.name = vformat("%s (Apple%d)", p_metal_device->name()->utf8String(), version);
+	} else {
+		r_device.vendor = RenderingContextDriver::Vendor::VENDOR_UNKNOWN;
+		r_device.name = String::utf8(p_metal_device->name()->utf8String());
+	}
 }
 
 Error RenderingContextDriverMetal::initialize() {
@@ -62,29 +80,66 @@ Error RenderingContextDriverMetal::initialize() {
 		capture_available = true;
 	}
 
-	metal_device = MTL::CreateSystemDefaultDevice();
 #if TARGET_OS_OSX
-	if (__builtin_available(macOS 13.3, *)) {
-		metal_device->setShouldMaximizeConcurrentCompilation(true);
+	NS::Array *all_devices = MTL::CopyAllDevices();
+	if (all_devices != nullptr) {
+		for (NS::UInteger i = 0; i < all_devices->count(); i++) {
+			MTL::Device *candidate = all_devices->object<MTL::Device>(i);
+			if (candidate == nullptr) {
+				continue;
+			}
+			metal_devices.push_back(candidate->retain());
+			Device info;
+			_fill_metal_device_info(candidate, info);
+			devices.push_back(info);
+		}
+		all_devices->release();
 	}
 #endif
-	device.type = DEVICE_TYPE_INTEGRATED_GPU;
-	device.vendor = Vendor::VENDOR_APPLE;
 
-	MetalDeviceProperties props(metal_device);
-	int version = (int)props.features.highestFamily - (int)MTL::GPUFamilyApple1 + 1;
-	device.name = vformat("%s (Apple%d)", metal_device->name()->utf8String(), version);
+	if (metal_devices.is_empty()) {
+		MTL::Device *fallback = MTL::CreateSystemDefaultDevice();
+		ERR_FAIL_NULL_V(fallback, ERR_CANT_CREATE);
+		metal_devices.push_back(fallback);
+		Device info;
+		_fill_metal_device_info(fallback, info);
+		devices.push_back(info);
+	}
+
+	uint32_t preferred_index = 0;
+	for (uint32_t i = 0; i < devices.size(); i++) {
+		if (devices[i].type == DEVICE_TYPE_DISCRETE_GPU) {
+			preferred_index = i;
+			break;
+		}
+	}
+	select_device(preferred_index);
 
 	return OK;
 }
 
 const RenderingContextDriver::Device &RenderingContextDriverMetal::device_get(uint32_t p_device_index) const {
-	DEV_ASSERT(p_device_index < 1);
-	return device;
+	DEV_ASSERT(p_device_index < devices.size());
+	return devices[p_device_index];
 }
 
 uint32_t RenderingContextDriverMetal::device_get_count() const {
-	return 1;
+	return devices.size();
+}
+
+void RenderingContextDriverMetal::select_device(uint32_t p_device_index) {
+	ERR_FAIL_UNSIGNED_INDEX(p_device_index, metal_devices.size());
+	metal_device = metal_devices[p_device_index];
+#if TARGET_OS_OSX
+	if (__builtin_available(macOS 13.3, *)) {
+		metal_device->setShouldMaximizeConcurrentCompilation(true);
+	}
+#endif
+	for (Surface *surface : surfaces) {
+		if (surface != nullptr) {
+			surface->set_metal_device(metal_device);
+		}
+	}
 }
 
 RenderingDeviceDriver *RenderingContextDriverMetal::driver_create() {
@@ -115,6 +170,13 @@ public:
 
 	~SurfaceLayer() override {
 		layer = nullptr;
+	}
+
+	void set_metal_device(MTL::Device *p_device) override {
+		Surface::set_metal_device(p_device);
+		if (layer != nullptr) {
+			layer->setDevice(p_device);
+		}
 	}
 
 	Error resize(uint32_t p_desired_framebuffer_count, RDD::DataFormat &r_format, RDD::ColorSpace &r_color_space) override final {
@@ -281,6 +343,13 @@ public:
 		}
 	}
 
+	void set_metal_device(MTL::Device *p_device) override {
+		Surface::set_metal_device(p_device);
+		if (layer != nullptr) {
+			layer->setDevice(p_device);
+		}
+	}
+
 	Error resize(uint32_t p_desired_framebuffer_count, RDD::DataFormat &r_format, RDD::ColorSpace &r_color_space) override final {
 		if (width == 0 || height == 0) {
 			// Very likely the window is minimized, don't create a swap chain.
@@ -402,6 +471,7 @@ RenderingContextDriver::SurfaceID RenderingContextDriverMetal::surface_create(co
 		surface = memnew(SurfaceLayer(wpd->layer, metal_device));
 	}
 
+	surfaces.push_back(surface);
 	return SurfaceID(surface);
 }
 
@@ -496,5 +566,11 @@ bool RenderingContextDriverMetal::surface_get_needs_resize(SurfaceID p_surface) 
 
 void RenderingContextDriverMetal::surface_destroy(SurfaceID p_surface) {
 	Surface *surface = (Surface *)(p_surface);
+	for (uint32_t i = 0; i < surfaces.size(); i++) {
+		if (surfaces[i] == surface) {
+			surfaces.remove_at(i);
+			break;
+		}
+	}
 	memdelete(surface);
 }

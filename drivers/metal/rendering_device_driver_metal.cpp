@@ -2859,6 +2859,7 @@ static MetalDeviceProfile device_profile_from_properties(MetalDeviceProperties *
 }
 
 Error RenderingDeviceDriverMetal::_initialize(uint32_t p_device_index, uint32_t p_frame_count) {
+	context_driver->select_device(p_device_index);
 	context_device = context_driver->device_get(p_device_index);
 	Error err = _create_device();
 	ERR_FAIL_COND_V(err, ERR_CANT_CREATE);

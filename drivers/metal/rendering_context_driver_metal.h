@@ -32,6 +32,7 @@
 
 #ifdef METAL_ENABLED
 
+#include "core/templates/local_vector.h"
 #include "servers/rendering/rendering_context_driver.h"
 #include "servers/rendering/rendering_device_driver.h"
 
@@ -47,12 +48,14 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingContextDriverMe
 
 protected:
 	MTL::Device *metal_device = nullptr;
-	Device device; // There is only one device on Apple Silicon.
+	LocalVector<MTL::Device *> metal_devices;
+	LocalVector<Device> devices;
 
 public:
 	Error initialize() final override;
 	const Device &device_get(uint32_t p_device_index) const final override;
 	uint32_t device_get_count() const final override;
+	void select_device(uint32_t p_device_index);
 	bool device_supports_present(uint32_t p_device_index, SurfaceID p_surface) const final override { return true; }
 	RenderingDeviceDriver *driver_create() final override;
 	void driver_free(RenderingDeviceDriver *p_driver) final override;
@@ -107,6 +110,7 @@ public:
 				device(p_device) {}
 		virtual ~Surface() = default;
 
+		virtual void set_metal_device(MTL::Device *p_device) { device = p_device; }
 		MTL::PixelFormat get_pixel_format() const { return pixel_format; }
 		void set_hdr_output_enabled(bool p_enabled) {
 			if (hdr_output != p_enabled) {
@@ -126,6 +130,8 @@ public:
 		virtual MTL::ResidencySet *get_residency_set() const = 0;
 		void set_max_fps(int p_max_fps) { present_minimum_duration = p_max_fps ? 1.0 / p_max_fps : 0.0; }
 	};
+
+	LocalVector<Surface *> surfaces;
 
 	MTL::Device *get_metal_device() const {
 		return metal_device;
